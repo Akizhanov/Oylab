@@ -15,26 +15,34 @@ try{
  let userId='director'
  const model=stripTypeScriptTypes(readFileSync('app/model.ts','utf8'))
  const route=readFileSync('app/api/route.ts','utf8').replace(/^import .*$/gm,'')
- const load=()=>new Function('env','getChatGPTUser',(model+'\n'+route).replaceAll('export ','')+'\nreturn {GET,POST,roles}')(env,()=>({userId,email:userId+'@example.org'}))
+ const load=()=>new Function('env','getChatGPTUser',(model+'\n'+route).replaceAll('export ','')+'\nreturn {GET,POST,roles}')(env,()=>userId&&({userId,email:userId+'@example.org'}))
  let handler=load()
  async function post(q,attach=false){
  const body=new FormData();body.set('q',JSON.stringify(q))
  if(attach)body.set('file',new File(['ҚАЗ / РУС'],'план.txt'))
  const res=await handler.POST(new Request('https://test.invalid/api',{method:'POST',headers:{'x-oylab':'1'},body}))
- assert.deepEqual(await res.json(),{ok:true})
+ const result=await res.json()
+ if(result.credentials)return result.credentials
+ assert.deepEqual(result,{ok:true})
  }
  const get=async()=>await (await handler.GET(new Request('https://test.invalid/api'))).json()
  const download=k=>handler.GET(new Request('https://test.invalid/api?file='+k))
  await post({op:'start',name:'Director',school:'Мектеп'})
- await post({op:'add',role:handler.roles[2],name:'Staff',email:'staff@example.org'})
+ const credentials=await post({op:'add',role:handler.roles[2],name:'Staff',email:'staff@example.org'})
  const id=(await get()).people[1].id
  await post({op:'assign',id})
  await post({op:'slot',a:'2099-01-12T11:00',b:'2099-01-12T11:30'})
  const slot=(await get()).slots[0].id
  userId='parent'
  await post({op:'book',id:slot,name:'Visitor',phone:'000'})
+ assert.equal((await get()).locked,true)
+ await assert.rejects(post({op:'login',...credentials}))
  userId='staff'
- await get()
+ assert.equal((await get()).locked,true)
+ await assert.rejects(post({op:'login',login:credentials.login,password:'invalid'}))
+ await post({op:'login',...credentials})
+ assert.equal((await get()).id,id)
+ assert(!JSON.stringify(await get()).includes('hash'))
  await post({op:'hours',from:'10:00',to:'17:00'})
  await post({op:'block',title:'Курс',a:'2099-02-01T10:00',b:'2099-02-03T17:00'})
  await post({op:'tasks',rows:[{who:id,title:'Тексеру',a:'2099-01-10T10:00',b:'2099-01-10T12:00'}]},true)
@@ -50,9 +58,20 @@ try{
  assert.equal(s.tasks[0].title,'Тексеру')
  const key=s.tasks[0].file.key
  assert.equal(await (await download(key)).text(),'ҚАЗ / РУС')
+ const replacement=await post({op:'issue',id})
+ userId='staff'
+ assert.equal((await get()).locked,true)
+ await assert.rejects(post({op:'login',...credentials}))
+ await post({op:'login',...replacement})
+ await post({op:'logout'})
+ assert.equal((await get()).locked,true)
  userId='parent'
- assert.equal((await get()).tasks.length,0)
- assert.equal((await get()).slots[0].phone,undefined)
+ const guest=await (await handler.GET(new Request('https://test.invalid/api?parents=1'))).json()
+ assert.equal(guest.tasks.length,0)
+ assert.equal(guest.slots.length,0)
+ userId=null
+ assert.deepEqual(await get(),{locked:true,signed:false})
+ userId='parent'
  assert.equal((await download(key)).status,403)
  console.log('PASS: persisted school, users, role, hours, absence, task, status, attachment, booking, access checks')
 }finally{db.close();rmSync(dir,{recursive:true,force:true})}
